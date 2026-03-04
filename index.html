@@ -1,0 +1,954 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Royal Casino</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=VT323&display=swap');
+
+  :root {
+    --green:   #00ff41;
+    --yellow:  #ffd700;
+    --red:     #ff4444;
+    --cyan:    #00e5ff;
+    --magenta: #ff00ff;
+    --blue:    #4499ff;
+    --white:   #e0e0e0;
+    --dim:     #555;
+    --bg:      #0a0a0a;
+    --bg2:     #0f0f0f;
+  }
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    background: var(--bg);
+    color: var(--green);
+    font-family: 'Share Tech Mono', monospace;
+    font-size: 15px;
+    line-height: 1.5;
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  #terminal {
+    flex: 1;
+    overflow-y: auto;
+    padding: 16px 20px 8px;
+    scroll-behavior: smooth;
+  }
+
+  #terminal::-webkit-scrollbar { width: 6px; }
+  #terminal::-webkit-scrollbar-track { background: #111; }
+  #terminal::-webkit-scrollbar-thumb { background: #333; border-radius: 3px; }
+
+  .line { white-space: pre; min-height: 1.5em; }
+  .line.empty { min-height: 0.75em; }
+
+  /* Colors */
+  .c-green   { color: var(--green); }
+  .c-yellow  { color: var(--yellow); }
+  .c-red     { color: var(--red); }
+  .c-cyan    { color: var(--cyan); }
+  .c-magenta { color: var(--magenta); }
+  .c-blue    { color: var(--blue); }
+  .c-white   { color: var(--white); }
+  .c-dim     { color: var(--dim); }
+  .bold      { font-weight: bold; }
+
+  /* Input bar */
+  #input-bar {
+    display: flex;
+    align-items: center;
+    padding: 10px 20px;
+    border-top: 1px solid #1a1a1a;
+    background: var(--bg2);
+    gap: 8px;
+  }
+
+  #prompt-label {
+    color: var(--cyan);
+    white-space: nowrap;
+    font-size: 15px;
+  }
+
+  #user-input {
+    flex: 1;
+    background: transparent;
+    border: none;
+    outline: none;
+    color: var(--white);
+    font-family: 'Share Tech Mono', monospace;
+    font-size: 15px;
+    caret-color: var(--green);
+  }
+
+  #user-input::placeholder { color: #333; }
+
+  /* Scanline overlay */
+  body::after {
+    content: '';
+    position: fixed;
+    top: 0; left: 0; right: 0; bottom: 0;
+    background: repeating-linear-gradient(
+      0deg,
+      transparent,
+      transparent 2px,
+      rgba(0,0,0,0.03) 2px,
+      rgba(0,0,0,0.03) 4px
+    );
+    pointer-events: none;
+    z-index: 999;
+  }
+
+  /* Glow effect on green text */
+  .glow { text-shadow: 0 0 8px currentColor; }
+
+  /* Blinking cursor */
+  @keyframes blink { 0%,100%{opacity:1} 50%{opacity:0} }
+  .cursor {
+    display: inline-block;
+    width: 9px;
+    height: 1.1em;
+    background: var(--green);
+    vertical-align: text-bottom;
+    animation: blink 1s step-end infinite;
+    margin-left: 2px;
+  }
+
+  /* Slot machine spin animation */
+  @keyframes spin-in {
+    0%   { opacity: 0; transform: translateY(-10px); }
+    100% { opacity: 1; transform: translateY(0); }
+  }
+  .spin-in { animation: spin-in 0.15s ease-out; }
+
+</style>
+</head>
+<body>
+
+<div id="terminal"></div>
+<div id="input-bar">
+  <span id="prompt-label">&gt;</span>
+  <input id="user-input" type="text" autofocus autocomplete="off" spellcheck="false" placeholder="Eingabe hier...">
+</div>
+
+<script>
+// ─────────────────────────────────────────────
+//  TERMINAL ENGINE
+// ─────────────────────────────────────────────
+const term     = document.getElementById('terminal');
+const inputEl  = document.getElementById('user-input');
+const promptEl = document.getElementById('prompt-label');
+
+let inputResolve = null;
+let inputQueue   = [];
+
+function scrollDown() {
+  setTimeout(() => { term.scrollTop = term.scrollHeight; }, 20);
+}
+
+// Parse simple color tags: <r>, <g>, <y>, <c>, <m>, <b>, <w>, <d>, <B>
+function parseLine(text) {
+  const map = {
+    r: 'c-red', g: 'c-green', y: 'c-yellow',
+    c: 'c-cyan', m: 'c-magenta', b: 'c-blue',
+    w: 'c-white', d: 'c-dim', B: 'bold'
+  };
+  // Split by tags
+  const parts = text.split(/(<\/?[rgycmbwdB]>)/);
+  let html = '';
+  let openTags = [];
+  for (const p of parts) {
+    const close = p.match(/^<\/([rgycmbwdB])>$/);
+    const open  = p.match(/^<([rgycmbwdB])>$/);
+    if (open) {
+      const cls = map[open[1]];
+      html += `<span class="${cls}">`;
+      openTags.push(cls);
+    } else if (close) {
+      html += '</span>';
+      openTags.pop();
+    } else {
+      html += p.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+    }
+  }
+  return html;
+}
+
+function print(text = '', classes = '') {
+  const div = document.createElement('div');
+  div.className = 'line' + (classes ? ' ' + classes : '');
+  if (text === '') { div.classList.add('empty'); div.innerHTML = '&nbsp;'; }
+  else div.innerHTML = parseLine(text);
+  term.appendChild(div);
+  scrollDown();
+}
+
+function clear() {
+  term.innerHTML = '';
+}
+
+function setPrompt(text) {
+  promptEl.textContent = text;
+}
+
+async function getInput(promptText = '') {
+  if (promptText) setPrompt(promptText);
+  return new Promise(resolve => {
+    if (inputQueue.length > 0) { resolve(inputQueue.shift()); return; }
+    inputResolve = resolve;
+    inputEl.focus();
+  });
+}
+
+inputEl.addEventListener('keydown', e => {
+  if (e.key === 'Enter') {
+    const val = inputEl.value.trim();
+    inputEl.value = '';
+    // Echo input
+    print(`  <d>» ${val}</d>`);
+    if (inputResolve) {
+      const r = inputResolve;
+      inputResolve = null;
+      r(val);
+    }
+  }
+});
+
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+
+async function loading(text = 'Verarbeite', steps = 5) {
+  const div = document.createElement('div');
+  div.className = 'line';
+  div.innerHTML = `<span class="c-cyan">${text}</span>`;
+  term.appendChild(div);
+  for (let i = 0; i < steps; i++) {
+    await sleep(180);
+    div.innerHTML += '<span class="c-cyan">.</span>';
+  }
+  scrollDown();
+}
+
+// ─────────────────────────────────────────────
+//  HELPERS
+// ─────────────────────────────────────────────
+function banner(title, color = 'y') {
+  const w = 56;
+  const line = '+' + '='.repeat(w) + '+';
+  print(`<${color}><B>${line}</${color}></${color}>`);
+  print(`<${color}><B>|${title.padStart(Math.floor((w+title.length)/2)).padEnd(w)}|</${color}></${color}>`);
+  print(`<${color}><B>${line}</${color}></${color}>`);
+}
+
+function chipsStr(amount) {
+  if (amount >= 1000) return `<y><B>[${amount.toLocaleString('de-DE')} EUR]</B></y>`;
+  if (amount >= 100)  return `<g><B>[${amount.toLocaleString('de-DE')} EUR]</B></g>`;
+  return `<r>[${amount.toLocaleString('de-DE')} EUR]</r>`;
+}
+
+function rnd(min, max) { return Math.floor(Math.random() * (max - min + 1)) + min; }
+function pick(arr) { return arr[rnd(0, arr.length-1)]; }
+function weightedPick(arr, weights) {
+  const total = weights.reduce((a,b) => a+b, 0);
+  let r = Math.random() * total;
+  for (let i = 0; i < arr.length; i++) { r -= weights[i]; if (r <= 0) return arr[i]; }
+  return arr[arr.length-1];
+}
+
+// ─────────────────────────────────────────────
+//  PLAYER
+// ─────────────────────────────────────────────
+const player = {
+  name: 'Spieler',
+  chips: 1000,
+  stats: { wins: 0, losses: 0, biggestWin: 0, totalWagered: 0 },
+  save() {
+    localStorage.setItem('royal_casino', JSON.stringify({
+      name: this.name, chips: this.chips, stats: this.stats
+    }));
+  },
+  load() {
+    try {
+      const d = JSON.parse(localStorage.getItem('royal_casino'));
+      if (!d) return false;
+      this.name  = d.name  || 'Spieler';
+      this.chips = d.chips || 1000;
+      this.stats = d.stats || this.stats;
+      return true;
+    } catch { return false; }
+  },
+  bet(n)  { this.chips -= n; this.stats.totalWagered += n; },
+  win(n)  { this.chips += n; this.stats.wins++; if (n > this.stats.biggestWin) this.stats.biggestWin = n; },
+  lose()  { this.stats.losses++; }
+};
+
+// ─────────────────────────────────────────────
+//  CARDS
+// ─────────────────────────────────────────────
+const SUITS  = ['S','H','D','C'];
+const SUIT_N = { S:'Pik', H:'Hrz', D:'Kro', C:'Krz' };
+const RANKS  = ['2','3','4','5','6','7','8','9','10','J','Q','K','A'];
+const VALUES = {2:2,3:3,4:4,5:5,6:6,7:7,8:8,9:9,10:10,J:10,Q:10,K:10,A:11};
+
+function newDeck(n=6) {
+  let d = [];
+  for (let i=0;i<n;i++) for (const s of SUITS) for (const r of RANKS) d.push([r,s]);
+  return d.sort(() => Math.random()-0.5);
+}
+
+function cardStr(c) {
+  const [r,s] = c;
+  const col = (s==='H'||s==='D') ? 'r' : 'w';
+  return `<${col}><B>${r}(${SUIT_N[s]})</${col}></${col}>`;
+}
+
+function handValue(hand) {
+  let total=0, aces=0;
+  for (const [r] of hand) { total += VALUES[r]; if (r==='A') aces++; }
+  while (total>21 && aces) { total-=10; aces--; }
+  return total;
+}
+
+function drawCards(hand, hideSecond=false) {
+  // 5-row ASCII cards
+  const rows = ['','','','',''];
+  hand.forEach(([r,s], i) => {
+    const col = (s==='H'||s==='D') ? 'r' : 'w';
+    const rs  = r.padEnd(2);
+    const sn  = SUIT_N[s];
+    if (i===1 && hideSecond) {
+      rows[0] += `<d>+-------+ </d>`;
+      rows[1] += `<d>| xxxxx | </d>`;
+      rows[2] += `<d>| xxxxx | </d>`;
+      rows[3] += `<d>| xxxxx | </d>`;
+      rows[4] += `<d>+-------+ </d>`;
+    } else {
+      rows[0] += `<${col}><B>+-------+ </${col}></${col}>`;
+      rows[1] += `<${col}><B>| ${rs}    | </${col}></${col}>`;
+      rows[2] += `<${col}><B>|  ${sn}  | </${col}></${col}>`;
+      rows[3] += `<${col}><B>|    ${rs}| </${col}></${col}>`;
+      rows[4] += `<${col}><B>+-------+ </${col}></${col}>`;
+    }
+  });
+  rows.forEach(r => print('  ' + r));
+}
+
+// ─────────────────────────────────────────────
+//  ASK AGAIN
+// ─────────────────────────────────────────────
+async function askAgain() {
+  print('');
+  print(`  <c>[<g>w</g>] Nochmal spielen   [<r>m</r>] Zurueck zum Menue</c>`);
+  while (true) {
+    const v = (await getInput('Wahl')).toLowerCase();
+    if (v === 'w') return true;
+    if (v === 'm') return false;
+  }
+}
+
+async function checkBroke() {
+  if (player.chips <= 0) {
+    clear();
+    banner('***  BANKROTT  ***', 'r');
+    print('');
+    print(`  <r><B>Du hast kein Geld mehr!</B></r>`);
+    print(`  Das Casino gibt dir <g>200 EUR</g> als Notfall-Kredit.`);
+    player.chips = 200;
+    await sleep(1500);
+  }
+}
+
+async function getBet(min=10) {
+  while (true) {
+    const raw = (await getInput(`Einsatz (${min}-${player.chips}) oder [m]`)).toLowerCase();
+    if (raw === 'm') return null;
+    const n = parseInt(raw);
+    if (!isNaN(n) && n >= min && n <= player.chips) return n;
+    print(`  <r>Ungueltig. Bitte ${min}-${player.chips} eingeben.</r>`);
+  }
+}
+
+// ─────────────────────────────────────────────
+//  BLACKJACK
+// ─────────────────────────────────────────────
+async function blackjackRound() {
+  clear();
+  banner('    B L A C K J A C K    ', 'r');
+  print('');
+  print(`  Guthaben: ${chipsStr(player.chips)}`);
+  print(`  <d>Ziel: Naeher an 21 als der Dealer, ohne zu ueberschreiten.</d>`);
+  print(`  <d>Eingabe [m] = jederzeit zurueck zum Menue</d>`);
+  print('');
+
+  const einsatzBase = await getBet();
+  if (einsatzBase === null) return false;
+  let einsatz = einsatzBase;
+  player.bet(einsatz);
+
+  const deck = newDeck();
+  const ph = [deck.pop(), deck.pop()];
+  const dh = [deck.pop(), deck.pop()];
+
+  function show(hide=true) {
+    clear();
+    banner('    B L A C K J A C K    ', 'r');
+    print('');
+    print(`  <c>--- DEALER ---</c>`);
+    drawCards(dh, hide);
+    if (hide) print(`  Wert: ${handValue([dh[0]])}+?`);
+    else {
+      const v = handValue(dh);
+      print(`  Wert: <${v<=21?'g':'r'}><B>${v}</${v<=21?'g':'r'}></${v<=21?'g':'r'}>`);
+    }
+    print('');
+    print(`  <c>--- DU ---</c>`);
+    drawCards(ph);
+    const pv = handValue(ph);
+    print(`  Wert: <${pv<=21?'g':'r'}><B>${pv}</${pv<=21?'g':'r'}></${pv<=21?'g':'r'}>`);
+    print('');
+    print(`  Einsatz: ${chipsStr(einsatz)}  |  Guthaben: ${chipsStr(player.chips)}`);
+  }
+
+  // Instant BJ?
+  if (handValue(ph) === 21) {
+    show(false);
+    if (handValue(dh) === 21) {
+      print(`  <y><B>** BEIDE BLACKJACK - UNENTSCHIEDEN! **</B></y>`);
+      player.chips += einsatz;
+    } else {
+      const g = Math.floor(einsatz * 2.5);
+      player.win(g);
+      print(`  <g><B>** BLACKJACK! +${g} EUR **</B></g>`);
+    }
+    await sleep(1500);
+    return askAgain();
+  }
+
+  // Player turn
+  let busted = false;
+  while (true) {
+    show();
+    const pv = handValue(ph);
+    if (pv > 21) { busted = true; break; }
+    const canDouble = ph.length === 2 && player.chips >= einsatz;
+    print('');
+    print(`  [<g>h</g>]it  [<r>s</r>]tand${canDouble ? '  [<y>d</y>]ouble' : ''}  [<d>m</d>]enue`);
+    const c = (await getInput('Wahl')).toLowerCase();
+    if (c === 'm') { player.chips += einsatz; return false; } // refund on quit mid-hand
+    else if (c === 'h') ph.push(deck.pop());
+    else if (c === 's') break;
+    else if (c === 'd' && canDouble) {
+      player.bet(einsatz); einsatz *= 2;
+      ph.push(deck.pop()); break;
+    }
+  }
+
+  if (busted || handValue(ph) > 21) {
+    show(false);
+    await loading('Du hast ueberkauft');
+    print(`  <r><B>BUST! -${einsatz} EUR</B></r>`);
+    player.lose();
+    await sleep(1200);
+    return askAgain();
+  }
+
+  // Dealer turn
+  show(false); await sleep(500);
+  while (handValue(dh) < 17) {
+    await loading('Dealer zieht', 3);
+    dh.push(deck.pop());
+    show(false); await sleep(400);
+  }
+
+  const pv = handValue(ph), dv = handValue(dh);
+  show(false); print('');
+  if (dv > 21) {
+    const g = einsatz*2; player.win(g);
+    print(`  <g><B>DEALER BUST! +${g} EUR</B></g>`);
+  } else if (pv > dv) {
+    const g = einsatz*2; player.win(g);
+    print(`  <g><B>Gewonnen! +${g} EUR (${pv} vs ${dv})</B></g>`);
+  } else if (pv === dv) {
+    player.chips += einsatz;
+    print(`  <y><B>Unentschieden! Einsatz zurueck.</B></y>`);
+  } else {
+    player.lose();
+    print(`  <r><B>Verloren. (${pv} vs ${dv})</B></r>`);
+  }
+  await sleep(1200);
+  return askAgain();
+}
+
+async function blackjack() {
+  while (true) {
+    await checkBroke(); player.save();
+    if (!await blackjackRound()) return;
+  }
+}
+
+// ─────────────────────────────────────────────
+//  ROULETTE
+// ─────────────────────────────────────────────
+const R_RED = new Set([1,3,5,7,9,12,14,16,18,19,21,23,25,27,30,32,34,36]);
+
+async function rouletteRound() {
+  clear();
+  banner('    R O U L E T T E    ', 'm');
+  const BETS = [
+    ['1','Rot',           n => R_RED.has(n), 2],
+    ['2','Schwarz',       n => !R_RED.has(n)&&n!==0, 2],
+    ['3','Gerade',        n => n!==0&&n%2===0, 2],
+    ['4','Ungerade',      n => n%2===1, 2],
+    ['5','1-18',          n => n>=1&&n<=18, 2],
+    ['6','19-36',         n => n>=19&&n<=36, 2],
+    ['7','1. Dutzend',    n => n>=1&&n<=12, 3],
+    ['8','2. Dutzend',    n => n>=13&&n<=24, 3],
+    ['9','3. Dutzend',    n => n>=25&&n<=36, 3],
+    ['0','Einzelne Zahl', null, 36],
+  ];
+
+  print('');
+  print(`  Guthaben: ${chipsStr(player.chips)}`);
+  print('');
+  print(`  <c>Wettoptionen:</c>`);
+  for (const [k,name,,mult] of BETS)
+    print(`    [<y>${k}</y>] ${name.padEnd(18)} <d>(1:${mult})</d>`);
+  print(`    [<r>m</r>] Zurueck zum Menue`);
+  print('');
+
+  let betName, condition, multiplier;
+  while (true) {
+    const c = (await getInput('Wette')).toLowerCase();
+    if (c === 'm') return false;
+    const found = BETS.find(b => b[0] === c);
+    if (!found) { print(`  <r>Ungueltig.</r>`); continue; }
+    [, betName, condition, multiplier] = found;
+    break;
+  }
+
+  if (condition === null) {
+    while (true) {
+      const raw = await getInput('Welche Zahl (0-36)');
+      const nb = parseInt(raw);
+      if (!isNaN(nb) && nb >= 0 && nb <= 36) {
+        betName = `Zahl ${nb}`; condition = n => n === nb; break;
+      }
+    }
+  }
+
+  const einsatz = await getBet();
+  if (einsatz === null) return false;
+  player.bet(einsatz);
+
+  // Spin animation
+  print('');
+  print(`  <m>Das Rad dreht sich...</m>`);
+  const spins = ['/','-','\\','|'];
+  const spinDiv = document.createElement('div');
+  spinDiv.className = 'line';
+  term.appendChild(spinDiv);
+  for (let i = 0; i < 25; i++) {
+    const r = rnd(0,36);
+    const col = R_RED.has(r)?'r':(r===0?'g':'w');
+    spinDiv.innerHTML = parseLine(`  ${spins[i%4]} <${col}><B>${String(r).padStart(2)}</${col}></${col}>  `);
+    await sleep(100);
+  }
+
+  const result = rnd(0,36);
+  const col   = R_RED.has(result)?'r':(result===0?'g':'w');
+  const label = R_RED.has(result)?'[ROT]':(result===0?'[GRUEN]':'[SCHWARZ]');
+  spinDiv.innerHTML = parseLine(`  >>> Ergebnis: <${col}><B>${result} ${label}</${col}></${col}>`);
+  await sleep(700);
+  print('');
+
+  if (condition(result)) {
+    const g = einsatz*multiplier; player.win(g);
+    print(`  <g><B>GEWONNEN! ${betName} trifft! +${g} EUR</B></g>`);
+  } else {
+    player.lose();
+    print(`  <r><B>Verloren. (${betName} nicht getroffen)</B></r>`);
+  }
+  print(`  Guthaben: ${chipsStr(player.chips)}`);
+  await sleep(1200);
+  return askAgain();
+}
+
+async function roulette() {
+  while (true) {
+    await checkBroke(); player.save();
+    if (!await rouletteRound()) return;
+  }
+}
+
+// ─────────────────────────────────────────────
+//  SLOTS
+// ─────────────────────────────────────────────
+const SLOT_SYM  = ['[KI]','[ZI]','[OR]','[TR]','[GL]','[ST]','[DI]','[77]'];
+const SLOT_NAME = {'[KI]':'Kirsche','[ZI]':'Zitrone','[OR]':'Orange ','[TR]':'Traube ',
+                   '[GL]':'Glocke ','[ST]':'Stern  ','[DI]':'Diamant','[77]':'LUCKY 7'};
+const SLOT_MULT = {'[KI]':2,'[ZI]':3,'[OR]':4,'[TR]':5,'[GL]':8,'[ST]':15,'[DI]':25,'[77]':50};
+const SLOT_WGTS = [30,20,18,15,8,5,3,1];
+
+async function slotsRound() {
+  clear();
+  banner('    S L O T   M A C H I N E    ', 'c');
+  print('');
+  print(`  Guthaben: ${chipsStr(player.chips)}`);
+  print(`  <d>3 gleich = JACKPOT | 2 gleich = halber Gewinn | [m] = Menue</d>`);
+  print('');
+  print(`  Symbole:`);
+  SLOT_SYM.forEach(s => print(`    <c>${s}</c> ${SLOT_NAME[s]}  x${SLOT_MULT[s]}`));
+  print('');
+
+  const einsatz = await getBet();
+  if (einsatz === null) return false;
+  player.bet(einsatz);
+
+  print('');
+  print(`  <c>+------------------+</c>`);
+  print(`  <c>|  SLOT MACHINE    |</c>`);
+  print(`  <c>+------------------+</c>`);
+  print('');
+
+  const reels = [];
+  for (let idx = 0; idx < 3; idx++) {
+    const lineDiv = document.createElement('div');
+    lineDiv.className = 'line';
+    term.appendChild(lineDiv);
+    const steps = 10 + idx * 5;
+    let sym;
+    for (let i = 0; i < steps; i++) {
+      sym = weightedPick(SLOT_SYM, SLOT_WGTS);
+      lineDiv.innerHTML = parseLine(`  Rolle ${idx+1}: <c>${sym}</c>   `);
+      await sleep(70 + i * 5);
+    }
+    reels.push(sym);
+    lineDiv.innerHTML = parseLine(`  Rolle ${idx+1}: <g><B>${sym}</B></g> OK`);
+    await sleep(300);
+  }
+
+  const [r1,r2,r3] = reels;
+  print('');
+  print(`  <B>+--------+--------+--------+`);
+  print(`  |  <c>${r1}</c>  |  <c>${r2}</c>  |  <c>${r3}</c>  |`);
+  print(`  +--------+--------+--------+</B>`);
+  print('');
+  await sleep(400);
+
+  if (r1===r2 && r2===r3) {
+    const mult = SLOT_MULT[r1]||2, g = einsatz*mult; player.win(g);
+    print(`  <g><B>*** JACKPOT! 3x ${SLOT_NAME[r1]} = ${mult}x = +${g} EUR! ***</B></g>`);
+  } else if (r1===r2||r2===r3||r1===r3) {
+    const sym = (r1===r2||r1===r3)?r1:r2;
+    const mult = Math.max(1, Math.floor(SLOT_MULT[sym]/2)), g = einsatz*mult; player.win(g);
+    print(`  <y><B>Zwei gleiche! ${SLOT_NAME[sym]} = ${mult}x = +${g} EUR</B></y>`);
+  } else {
+    player.lose();
+    print(`  <r><B>Kein Glueck - verloren!</B></r>`);
+  }
+  print(`  Guthaben: ${chipsStr(player.chips)}`);
+  await sleep(1200);
+  return askAgain();
+}
+
+async function slots() {
+  while (true) {
+    await checkBroke(); player.save();
+    if (!await slotsRound()) return;
+  }
+}
+
+// ─────────────────────────────────────────────
+//  WÜRFELSPIEL
+// ─────────────────────────────────────────────
+const DICE_ART = {
+  1: ['+---------+','|         ','|    *    ','|         ','+---------+'],
+  2: ['+---------+','|  *      ','|         ','|       * ','+---------+'],
+  3: ['+---------+','|  *      ','|    *    ','|       * ','+---------+'],
+  4: ['+---------+','|  *   *  ','|         ','|  *   *  ','+---------+'],
+  5: ['+---------+','|  *   *  ','|    *    ','|  *   *  ','+---------+'],
+  6: ['+---------+','|  *   *  ','|  *   *  ','|  *   *  ','+---------+'],
+};
+
+async function diceRound() {
+  clear();
+  banner('    W U E R F E L S P I E L    ', 'g');
+  print('');
+  print(`  Guthaben: ${chipsStr(player.chips)}`);
+  print(`  <d>Tippe auf die Summe zweier Wuerfel (2-12).</d>`);
+  print(`  <d>Genau = 6x | +-1 = 2x | Rest = Verlust | [m] = Menue</d>`);
+  print('');
+
+  let guess;
+  while (true) {
+    const raw = (await getInput('Deine Zahl (2-12) oder [m]')).toLowerCase();
+    if (raw === 'm') return false;
+    const n = parseInt(raw);
+    if (!isNaN(n) && n >= 2 && n <= 12) { guess = n; break; }
+    print(`  <r>Zwischen 2 und 12!</r>`);
+  }
+
+  const einsatz = await getBet();
+  if (einsatz === null) return false;
+  player.bet(einsatz);
+
+  print('');
+  const animDiv = document.createElement('div');
+  animDiv.className = 'line';
+  term.appendChild(animDiv);
+  for (let i = 0; i < 8; i++) {
+    const a=rnd(1,6), b=rnd(1,6);
+    animDiv.innerHTML = parseLine(`  <c>Wuerfeln...</c> [${a}] + [${b}] = ${a+b}`);
+    await sleep(120);
+  }
+  const d1=rnd(1,6), d2=rnd(1,6), total=d1+d2;
+  animDiv.innerHTML = parseLine(`  <g>Fertig!</g>`);
+  print('');
+
+  for (let row=0;row<5;row++) {
+    print(`  <w>${DICE_ART[d1][row]}|</w>   <w>${DICE_ART[d2][row]}|</w>`);
+  }
+  print('');
+  print(`  <B>Ergebnis: ${d1} + ${d2} = ${total}</B>`);
+  print('');
+  await sleep(500);
+
+  const diff = Math.abs(total - guess);
+  if (diff === 0) {
+    const g=einsatz*6; player.win(g);
+    print(`  <g><B>PERFEKT GETROFFEN! 6x = +${g} EUR</B></g>`);
+  } else if (diff === 1) {
+    const g=einsatz*2; player.win(g);
+    print(`  <y><B>Knapp daneben (+-1)! 2x = +${g} EUR</B></y>`);
+  } else {
+    player.lose();
+    print(`  <r><B>Verloren. (${total} != ${guess})</B></r>`);
+  }
+  print(`  Guthaben: ${chipsStr(player.chips)}`);
+  await sleep(1200);
+  return askAgain();
+}
+
+async function diceGame() {
+  while (true) {
+    await checkBroke(); player.save();
+    if (!await diceRound()) return;
+  }
+}
+
+// ─────────────────────────────────────────────
+//  HI-LO
+// ─────────────────────────────────────────────
+async function hiloSession() {
+  clear();
+  banner('    H I G H E R  /  L O W E R    ', 'b');
+  print('');
+  print(`  Guthaben: ${chipsStr(player.chips)}`);
+  print(`  <d>Rate: Ist die naechste Karte hoeher oder niedriger?</d>`);
+  print(`  <d>Richtig = Pot x2 | 5er-Streak = 10x | [m] = Menue</d>`);
+  print('');
+
+  const einsatz = await getBet();
+  if (einsatz === null) return false;
+  player.bet(einsatz);
+
+  let deck = newDeck(1);
+  let current = deck.pop();
+  let streak = 0, pot = einsatz;
+
+  while (true) {
+    clear();
+    banner('    H I G H E R  /  L O W E R    ', 'b');
+    print('');
+    print(`  Aktuelle Karte: ${cardStr(current)}  (Wert: ${VALUES[current[0]]})`);
+    print(`  Streak: ${streak} (Feuer!)  |  Pot: ${chipsStr(pot)}`);
+    print(`  Guthaben: ${chipsStr(player.chips)}`);
+    print('');
+    print(`  [<g>h</g>]igher  [<r>l</r>]ower  [<y>k</y>]assieren  [<d>m</d>]enue`);
+    print('');
+
+    const c = (await getInput('Wahl')).toLowerCase();
+
+    if (c === 'm') {
+      print(`  <d>Session beendet. Einsatz verfallen.</d>`);
+      await sleep(1000); return false;
+    }
+    if (c === 'k') {
+      player.win(pot);
+      print(`  <g><B>Kassiert! +${pot} EUR</B></g>`);
+      print(`  Guthaben: ${chipsStr(player.chips)}`);
+      await sleep(1500);
+      return askAgain();
+    }
+    if (c !== 'h' && c !== 'l') continue;
+
+    if (!deck.length) deck = newDeck(1);
+    const next = deck.pop();
+    const cv = VALUES[current[0]], nv = VALUES[next[0]];
+
+    print(`  Naechste Karte: ${cardStr(next)}  (Wert: ${nv})`);
+    await sleep(700);
+
+    const won = (c==='h'&&nv>cv)||(c==='l'&&nv<cv);
+    const tie = nv === cv;
+
+    if (tie) {
+      print(`  <y>Gleichstand - weiter.</y>`);
+    } else if (won) {
+      streak++;
+      if (streak === 5) {
+        pot *= 10;
+        print(`  <g><B>5er STREAK BONUS! Pot = ${pot} EUR</B></g>`);
+      } else {
+        pot *= 2;
+        print(`  <g><B>Richtig! Streak ${streak} - Pot = ${pot} EUR</B></g>`);
+      }
+      current = next;
+    } else {
+      player.lose();
+      print(`  <r><B>Falsch! Pot verloren.</B></r>`);
+      print(`  Guthaben: ${chipsStr(player.chips)}`);
+      await sleep(1800);
+      return askAgain();
+    }
+    await sleep(1000);
+  }
+}
+
+async function hilo() {
+  while (true) {
+    await checkBroke(); player.save();
+    if (!await hiloSession()) return;
+  }
+}
+
+// ─────────────────────────────────────────────
+//  STATISTIKEN
+// ─────────────────────────────────────────────
+async function showStats() {
+  clear();
+  banner('    S T A T I S T I K E N    ', 'c');
+  const total = player.stats.wins + player.stats.losses;
+  const rate  = total ? (player.stats.wins/total*100).toFixed(1)+'%' : 'N/A';
+  print('');
+  print(`  Spieler:          <B>${player.name}</B>`);
+  print(`  Guthaben:         ${chipsStr(player.chips)}`);
+  print('');
+  print(`  Siege:            <g>${player.stats.wins}</g>`);
+  print(`  Niederlagen:      <r>${player.stats.losses}</r>`);
+  print(`  Gewinnrate:       <y>${rate}</y>`);
+  print(`  Gesamt-Einsatz:   ${chipsStr(player.stats.totalWagered)}`);
+  print(`  Groesster Gewinn: ${chipsStr(player.stats.biggestWin)}`);
+  print('');
+  print(`  <d>[Enter] Zurueck ins Menue</d>`);
+  await getInput('');
+}
+
+// ─────────────────────────────────────────────
+//  LOGO & HAUPTMENÜ
+// ─────────────────────────────────────────────
+const LOGO_LINES = [
+  `  <y><B>+-------------------------------------------------+</B></y>`,
+  `  <y><B>|                                                 |</B></y>`,
+  `  <y><B>|    ____    __    ____  ____  _  _  ___          |</B></y>`,
+  `  <y><B>|   / ___)  / \\   / ___)(_  _)( \\( )/ _ \\        |</B></y>`,
+  `  <y><B>|  ( (__   / _ \\  \\___ \\ _)(_  )  (( (_) )       |</B></y>`,
+  `  <y><B>|   \\___) /_/ \\_\\ (____/(____)(_)\\_)\\___/         |</B></y>`,
+  `  <y><B>|                                                 |</B></y>`,
+  `  <r><B>|           >>> ROYAL CASINO <<<                  |</B></r>`,
+  `  <y><B>|                                                 |</B></y>`,
+  `  <y><B>+-------------------------------------------------+</B></y>`,
+];
+
+function printLogo() {
+  LOGO_LINES.forEach(l => print(l));
+}
+
+async function mainMenu() {
+  const GAMES = [
+    ['1', 'Blackjack',      blackjack],
+    ['2', 'Roulette',       roulette],
+    ['3', 'Slot Machine',   slots],
+    ['4', 'Wuerfelspiel',   diceGame],
+    ['5', 'Higher / Lower', hilo],
+  ];
+
+  while (true) {
+    if (player.chips <= 0) {
+      clear(); banner('***  BANKROTT  ***','r');
+      print(`  <r><B>Du hast kein Geld mehr!</B></r>`);
+      print(`  Das Casino gibt dir <g>200 EUR</g> als Notfall-Kredit.`);
+      player.chips = 200; await sleep(2000);
+    }
+
+    clear();
+    printLogo();
+    print('');
+    print(`  Spieler: <B>${player.name}</B>  |  Guthaben: ${chipsStr(player.chips)}`);
+    print('');
+    print(`  <c><B>--- SPIELE -------------------------------------------</B></c>`);
+    for (const [k,name] of GAMES)
+      print(`    [<y>${k}</y>] ${name}`);
+    print('');
+    print(`  <c><B>--- OPTIONEN -----------------------------------------</B></c>`);
+    print(`    [<b>s</b>] Statistiken`);
+    print(`    [<r>q</r>] Beenden & Speichern`);
+    print('');
+    print(`  <d>Tipp: In jedem Spiel [w]=nochmal  [m]=zurueck ins Menue</d>`);
+    print('');
+
+    const choice = (await getInput('Wahl')).toLowerCase();
+
+    const game = GAMES.find(g => g[0] === choice);
+    if (game) { await game[2](); player.save(); }
+    else if (choice === 's') await showStats();
+    else if (choice === 'q') {
+      player.save(); clear(); printLogo();
+      print(`  <g><B>Auf Wiedersehen, ${player.name}!</B></g>`);
+      print(`  Guthaben: ${chipsStr(player.chips)}`);
+      print(`  <d>Fortschritt gespeichert.</d>`);
+      print('');
+      setPrompt('>');
+      return;
+    } else {
+      print(`  <r>Ungueltige Wahl.</r>`);
+      await sleep(600);
+    }
+  }
+}
+
+// ─────────────────────────────────────────────
+//  START
+// ─────────────────────────────────────────────
+async function start() {
+  clear();
+  printLogo();
+  print('');
+
+  if (player.load()) {
+    print(`  <g>Willkommen zurueck, <B>${player.name}</B>!</g>`);
+    print(`  Guthaben: ${chipsStr(player.chips)}`);
+    print('');
+    await sleep(1000);
+  } else {
+    print(`  <c>Willkommen im Royal Casino!</c>`);
+    print('');
+    const name = await getInput('Dein Name');
+    player.name = name || 'Gast';
+    print(`  <g>Willkommen, <B>${player.name}</B>!</g>`);
+    print(`  Startguthaben: ${chipsStr(player.chips)}`);
+    print('');
+    await sleep(1000);
+  }
+
+  await mainMenu();
+}
+
+start();
+</script>
+</body>
+</html>
